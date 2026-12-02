@@ -1,5 +1,5 @@
 // Network-first service worker: always fresh when online, works offline from cache.
-const CACHE = 'flourish-v2';
+const CACHE = 'flourish-v3';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'logic.js', 'firebase-config.js',
   'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 

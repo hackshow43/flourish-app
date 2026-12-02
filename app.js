@@ -5,12 +5,13 @@ import {
 import {
   initializeFirestore, getFirestore, persistentLocalCache, persistentMultipleTabManager,
   doc, getDoc, setDoc, updateDoc, deleteDoc, deleteField, collection, query, where,
-  onSnapshot, writeBatch, arrayUnion, serverTimestamp
+  onSnapshot, writeBatch, arrayUnion, increment, serverTimestamp
 } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 import { firebaseConfig } from './firebase-config.js';
 import {
   todayStr, addDays, diffDays, parseD, mondayOf, statusOf, cadenceLabel, roomOwner, assigneeOf,
-  streakFor, weekCount, eventItems, countdown, parseLines, todoStatus
+  streakFor, weekCount, eventItems, countdown, parseLines, todoStatus,
+  AISLES, guessAisle, parseGroceryList, groceryKey
 } from './logic.js';
 
 // ── Firebase ─────────────────────────────────────────────────────────────────
@@ -25,7 +26,7 @@ try {
 
 // ── State ────────────────────────────────────────────────────────────────────
 const S = {
-  user: null, homeId: null, home: null, tasks: [], events: [], todos: [], history: [],
+  user: null, homeId: null, home: null, tasks: [], events: [], todos: [], groceries: [], staples: [], history: [],
   view: 'today', roomId: null, eventId: null,
   mineOnly: localStorage.getItem('fl_mine') === '1',
   unsubs: [], profileSynced: false
@@ -92,8 +93,9 @@ function render() {
   $('#meBtn').innerHTML = avatar(me());
 
   $('#view').innerHTML = S.view === 'rooms' ? renderRooms() : S.view === 'events' ? renderEvents()
-    : S.view === 'admin' ? renderAdmin() : renderToday();
+    : S.view === 'admin' ? renderAdmin() : S.view === 'groceries' ? renderGroceries() : renderToday();
 
+  if (S.view === 'groceries') updateSuggest();
   if (keep) {
     const el = document.getElementById(keep.id);
     if (el) { el.value = keep.value; el.focus(); try { el.setSelectionRange(keep.pos, keep.pos); } catch (e) { /* not a text field */ } }
@@ -266,6 +268,43 @@ function renderAdmin() {
     ${done.length ? `<section class="section"><div class="section-h"><h3>Done</h3><button class="btn sm ghost" data-act="clearDone">Clear done</button></div>${done.map(t => todoRow(t, { dim: false })).join('')}</section>` : ''}`;
 }
 
+function groceryRow(g) {
+  return `<div class="task shared ${g.inCart ? 'done' : ''}">
+    <button class="check" data-act="toggleGrocery" data-id="${g.id}" aria-label="${g.inCart ? 'Put back on the list' : 'Put in cart'}: ${esc(g.name)}">${g.inCart ? '✓' : ''}</button>
+    <div class="t-main" data-act="editGrocery" data-id="${g.id}">
+      <div class="t-name">${esc(g.name)}</div>
+      ${(g.qty || 1) > 1 ? `<div class="t-meta"><span class="pill brass">× ${g.qty}</span></div>` : ''}
+    </div></div>`;
+}
+
+function renderGroceries() {
+  const byName = (a, b) => a.name.localeCompare(b.name);
+  const open = S.groceries.filter(g => !g.inCart), cart = S.groceries.filter(g => g.inCart).sort(byName);
+  const aisles = AISLES.map(a => ({ a, items: open.filter(g => (g.aisle || 'other') === a.id).sort(byName) })).filter(x => x.items.length);
+  const openKeys = new Set(open.map(g => g.key));
+  const usual = S.staples.filter(x => (x.count || 0) >= 2 && !openKeys.has(x.id)).sort((a, b) => b.count - a.count).slice(0, 8);
+  return `<div class="page-h"><h2>Groceries</h2><span class="ev-sub">${open.length ? `${open.length} to get` : ''}</span></div>
+    <form class="quickadd" data-form="grocery">
+      <label style="flex:1">Add items<textarea id="gi" name="text" rows="1" autocomplete="off" placeholder="Milk, 2 apples, or paste a list"></textarea></label>
+      <button class="btn primary">Add</button>
+    </form>
+    <div id="gsug" class="chips"></div>
+    ${usual.length ? `<div class="ev-sub" style="margin-top:10px">Your usual items</div><div class="chips">${usual.map(x => `<button class="chip" data-act="addStaple" data-key="${esc(x.id)}">+ ${esc(x.name)}</button>`).join('')}</div>` : ''}
+    ${!S.groceries.length ? '<div class="empty"><b>The list is empty</b>Add what you need above. Items you buy often show up as one-tap shortcuts.</div>' : ''}
+    ${aisles.map(({ a, items }) => `<div class="aisle-h"><span aria-hidden="true">${a.icon}</span><h3>${a.name}</h3><small>${items.length}</small></div>${items.map(groceryRow).join('')}`).join('')}
+    ${cart.length ? `<div class="aisle-h"><span aria-hidden="true">🛒</span><h3>In cart</h3><button class="btn sm ghost" data-act="clearCart">Clear cart</button></div>${cart.map(groceryRow).join('')}` : ''}`;
+}
+
+function updateSuggest() {
+  const box = $('#gsug'), inp = $('#gi'); if (!box || !inp) return;
+  const q = inp.value.split('\n').pop().split(',').pop().trim().toLowerCase();
+  if (q.length < 2) { box.innerHTML = ''; return; }
+  const openKeys = new Set(S.groceries.filter(g => !g.inCart).map(g => g.key));
+  box.innerHTML = S.staples.filter(x => x.name && x.name.toLowerCase().includes(q) && !openKeys.has(x.id))
+    .sort((a, b) => (b.count || 0) - (a.count || 0)).slice(0, 5)
+    .map(x => `<button type="button" class="chip" data-act="addStaple" data-key="${esc(x.id)}">+ ${esc(x.name)}</button>`).join('');
+}
+
 function renderEvents() {
   const ev = S.eventId && S.events.find(e => e.id === S.eventId);
   if (ev) return renderEvent(ev);
@@ -397,6 +436,19 @@ function openTodoModal(id) {
       <div class="actions">
         ${td ? `<button type="button" class="btn danger" data-act="deleteTodo" data-id="${td.id}">Delete</button>` : ''}
         <button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn primary">Save task</button>
+      </div></form>`);
+}
+
+function openGroceryModal(id) {
+  const g = S.groceries.find(x => x.id === id); if (!g) return;
+  openModal(`<h3>Edit item</h3>
+    <form data-form="groceryEdit" data-id="${g.id}">
+      <label>Item<input name="name" required maxlength="60" value="${esc(g.name)}" autocomplete="off"></label>
+      <div class="row"><label style="width:96px">Quantity<input type="number" name="qty" min="1" max="99" value="${g.qty || 1}"></label>
+      <label style="flex:1;min-width:150px">Aisle<select name="aisle">${AISLES.map(a => `<option value="${a.id}" ${a.id === (g.aisle || 'other') ? 'selected' : ''}>${a.icon} ${a.name}</option>`).join('')}</select></label></div>
+      <div class="actions">
+        <button type="button" class="btn danger" data-act="deleteGrocery" data-id="${g.id}">Delete</button>
+        <button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn primary">Save item</button>
       </div></form>`);
 }
 
@@ -567,8 +619,44 @@ const FORMS = {
     else await setDoc(doc(col('todos'), rid()), { ...data, done: false, createdAt: serverTimestamp() });
     closeModal(); toast('Task saved.');
   },
+  async grocery(fd, form) {
+    const entries = parseGroceryList(fd.get('text')); if (!entries.length) return;
+    form.reset(); updateSuggest();
+    await addGroceryItems(entries);
+  },
+  async groceryEdit(fd, form) {
+    const name = String(fd.get('name')).trim(); if (!name) return;
+    const aisle = fd.get('aisle'), key = groceryKey(name), qty = Math.min(99, Math.max(1, parseInt(fd.get('qty'), 10) || 1));
+    const b = writeBatch(db);
+    b.update(doc(col('groceries'), form.dataset.id), { name, key, qty, aisle });
+    if (key) b.set(doc(col('staples'), key), { name, aisle }, { merge: true }); // teaches the aisle for next time
+    await b.commit(); closeModal();
+  },
   async snooze(fd, form) { await snoozeTo(form.dataset.id, diffDays(todayStr(), fd.get('date'))); }
 };
+
+// Adds items; same item typed twice merges into one row with a bigger quantity
+async function addGroceryItems(entries) {
+  if (!entries.length) return;
+  const open = new Map(S.groceries.filter(g => !g.inCart && g.key).map(g => [g.key, { id: g.id, qty: g.qty || 1, existing: true }]));
+  const staples = new Map(S.staples.map(x => [x.id, x]));
+  const fresh = [];
+  for (const e of entries) {
+    const key = groceryKey(e.name), hit = key && open.get(key);
+    if (hit) { hit.qty += e.qty; hit.dirty = true; continue; }
+    const item = { id: rid(), name: e.name, key, qty: e.qty, aisle: e.aisle || staples.get(key)?.aisle || guessAisle(e.name) };
+    fresh.push(item); if (key) open.set(key, { id: item.id, qty: item.qty, item });
+  }
+  const b = writeBatch(db);
+  for (const h of open.values()) {
+    if (h.existing && h.dirty) b.update(doc(col('groceries'), h.id), { qty: Math.min(99, h.qty) });
+    if (h.item) h.item.qty = Math.min(99, h.qty);
+  }
+  fresh.forEach(it => b.set(doc(col('groceries'), it.id), {
+    name: it.name, key: it.key, qty: it.qty, aisle: it.aisle, inCart: false, addedBy: me(), createdAt: serverTimestamp()
+  }));
+  await b.commit();
+}
 
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 async function freshCode() {
@@ -632,6 +720,26 @@ const ACT = {
     if (!confirm('Remove all completed admin tasks?')) return;
     const b = writeBatch(db); done.forEach(t => b.delete(doc(col('todos'), t.id))); await b.commit();
   },
+  toggleGrocery: d => {
+    const g = S.groceries.find(x => x.id === d.id); if (!g) return;
+    return updateDoc(doc(col('groceries'), d.id), { inCart: !g.inCart });
+  },
+  editGrocery: d => openGroceryModal(d.id),
+  deleteGrocery: async d => { await deleteDoc(doc(col('groceries'), d.id)); closeModal(); },
+  addStaple: async d => {
+    const x = S.staples.find(y => y.id === d.key); if (!x) return;
+    const inp = $('#gi'); if (inp) { inp.value = ''; updateSuggest(); }
+    await addGroceryItems([{ name: x.name, qty: 1, aisle: x.aisle }]);
+  },
+  clearCart: async () => {
+    const cart = S.groceries.filter(g => g.inCart); if (!cart.length) return;
+    const b = writeBatch(db), T = todayStr();
+    cart.forEach(g => {
+      b.delete(doc(col('groceries'), g.id));
+      if (g.key) b.set(doc(col('staples'), g.key), { name: g.name, aisle: g.aisle || 'other', count: increment(1), last: T }, { merge: true });
+    });
+    await b.commit(); toast('Cart cleared.');
+  },
   settings: () => openSettings(),
   copyCode: async () => {
     try { await navigator.clipboard.writeText(S.home.inviteCode); toast('Code copied.'); }
@@ -670,8 +778,9 @@ document.addEventListener('change', e => {
 });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') closeModal();
-  if (e.target.id === 'qa' && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); e.target.form.requestSubmit(); }
+  if ((e.target.id === 'qa' || e.target.id === 'gi') && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); e.target.form.requestSubmit(); }
 });
+document.addEventListener('input', e => { if (e.target.id === 'gi') updateSuggest(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { render(); maybeNotify(); } });
 
 // ── Reminders and app badge (free: runs when the app is opened) ──────────────
@@ -696,7 +805,7 @@ async function maybeNotify(force = false) {
 // ── Household lifecycle ──────────────────────────────────────────────────────
 function stopHome() {
   S.unsubs.forEach(u => u()); S.unsubs = [];
-  Object.assign(S, { homeId: null, home: null, tasks: [], events: [], todos: [], history: [], roomId: null, eventId: null, view: 'today', profileSynced: false });
+  Object.assign(S, { homeId: null, home: null, tasks: [], events: [], todos: [], groceries: [], staples: [], history: [], roomId: null, eventId: null, view: 'today', profileSynced: false });
 }
 function startHome(homeId) {
   stopHome(); S.homeId = homeId;
@@ -718,6 +827,8 @@ function startHome(homeId) {
     }, err),
     onSnapshot(collection(base, 'tasks'), s => { S.tasks = s.docs.map(d => ({ id: d.id, ...d.data() })); render(); maybeNotify(); }, err),
     onSnapshot(collection(base, 'todos'), s => { S.todos = s.docs.map(d => ({ id: d.id, ...d.data() })); render(); maybeNotify(); }, err),
+    onSnapshot(collection(base, 'groceries'), s => { S.groceries = s.docs.map(d => ({ id: d.id, ...d.data() })); render(); }, err),
+    onSnapshot(collection(base, 'staples'), s => { S.staples = s.docs.map(d => ({ id: d.id, ...d.data() })); render(); }, err),
     onSnapshot(collection(base, 'events'), s => { S.events = s.docs.map(d => ({ id: d.id, ...d.data() })); render(); }, err),
     onSnapshot(query(collection(base, 'history'), where('date', '>=', since)), s => { S.history = s.docs.map(d => d.data()); render(); }, err)
   ];

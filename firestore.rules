@@ -42,6 +42,8 @@ service cloud.firestore {
       match /tasks/{id}   { allow read, write: if isMember(homeId); }
       match /events/{id}  { allow read, write: if isMember(homeId); }
       match /todos/{id}   { allow read, write: if isMember(homeId); }
+      match /groceries/{id} { allow read, write: if isMember(homeId); }
+      match /staples/{id}   { allow read, write: if isMember(homeId); }
       match /history/{id} { allow read, write: if isMember(homeId); }
     }
   }

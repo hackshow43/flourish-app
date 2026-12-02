@@ -104,3 +104,77 @@ export function todoStatus(todo, T) {
   const delta = diffDays(T, todo.due);
   return { state: delta < 0 ? 'overdue' : delta === 0 ? 'due' : 'upcoming', delta };
 }
+
+// ── Groceries ────────────────────────────────────────────────────────────────
+export const AISLES = [
+  { id: 'produce', name: 'Produce', icon: '🥬' },
+  { id: 'dairy', name: 'Dairy and eggs', icon: '🥛' },
+  { id: 'meat', name: 'Meat and fish', icon: '🥩' },
+  { id: 'bakery', name: 'Bakery', icon: '🍞' },
+  { id: 'pantry', name: 'Pantry', icon: '🥫' },
+  { id: 'frozen', name: 'Frozen', icon: '🧊' },
+  { id: 'household', name: 'Household', icon: '🧻' },
+  { id: 'other', name: 'Other', icon: '🛒' }
+];
+
+// Phrases that must win over single-word matches (e.g. "peanut butter" is not dairy)
+const SPECIAL = [
+  ['peanut butter', 'pantry'], ['almond butter', 'pantry'], ['almond milk', 'pantry'], ['oat milk', 'pantry'],
+  ['soy milk', 'pantry'], ['coconut milk', 'pantry'], ['coconut water', 'pantry'], ['canned tuna', 'pantry'],
+  ['tomato sauce', 'pantry'], ['tomato paste', 'pantry'], ['pasta sauce', 'pantry'], ['hot sauce', 'pantry'],
+  ['chicken broth', 'pantry'], ['beef broth', 'pantry'], ['chicken stock', 'pantry'], ['baking soda', 'pantry'],
+  ['baking powder', 'pantry'], ['cornstarch', 'pantry'], ['corn starch', 'pantry'], ['corn flakes', 'pantry'],
+  ['cream cheese', 'dairy'], ['sour cream', 'dairy'], ['ice cream', 'frozen'], ['bread crumbs', 'pantry'],
+  ['dish soap', 'household'], ['hand soap', 'household'], ['tuna', 'pantry']
+];
+// Matched as word prefixes, so "apple" also finds "apples"
+const KEYWORDS = [
+  ['frozen', ['frozen', 'popsicle', 'gelato']],
+  ['produce', ['apple', 'banana', 'orange', 'lemon', 'lime', 'avocado', 'tomato', 'onion', 'garlic', 'potato', 'carrot',
+    'celery', 'lettuce', 'spinach', 'kale', 'broccoli', 'cauliflower', 'cucumber', 'pepper', 'mushroom', 'berr', 'strawberr',
+    'blueberr', 'raspberr', 'blackberr', 'cranberr',
+    'grape', 'melon', 'watermelon', 'mango', 'pineapple', 'ginger', 'cilantro', 'parsley', 'basil', 'herb',
+    'zucchini', 'squash', 'butternut', 'eggplant', 'corn', 'cabbage', 'salad', 'pear', 'peach', 'plum', 'kiwi',
+    'asparagus', 'beet', 'radish', 'leek', 'shallot', 'scallion', 'yam', 'cherr', 'mint', 'rhubarb', 'pumpkin']],
+  ['meat', ['chicken', 'beef', 'pork', 'steak', 'bacon', 'sausage', 'ham', 'turkey', 'salmon', 'fish', 'shrimp',
+    'cod', 'lamb', 'ground', 'mince', 'ribs', 'prawn', 'deli', 'halibut', 'trout']],
+  ['bakery', ['bread', 'bagel', 'bun', 'roll', 'tortilla', 'pita', 'muffin', 'croissant', 'baguette', 'cake', 'donut', 'naan']],
+  ['dairy', ['milk', 'cheese', 'cheddar', 'mozzarella', 'parmesan', 'feta', 'yogurt', 'yoghurt', 'butter', 'cream', 'egg', 'cottage', 'kefir', 'margarine', 'creamer', 'half and half']],
+  ['household', ['paper towel', 'toilet', 'tissue', 'soap', 'detergent', 'sponge', 'bleach', 'cleaner', 'trash', 'garbage',
+    'foil', 'cling', 'ziploc', 'bag', 'shampoo', 'conditioner', 'toothpaste', 'toothbrush', 'deodorant', 'razor', 'diaper',
+    'laundry', 'softener', 'batter', 'light bulb', 'candle', 'napkin', 'wipes', 'lotion', 'floss', 'mouthwash', 'dishwasher']],
+  ['pantry', ['rice', 'pasta', 'noodle', 'flour', 'sugar', 'salt', 'oil', 'vinegar', 'sauce', 'ketchup', 'mustard', 'mayo',
+    'cereal', 'oat', 'granola', 'bean', 'lentil', 'chickpea', 'soup', 'broth', 'stock', 'can', 'coffee', 'tea', 'jam',
+    'honey', 'syrup', 'spice', 'cracker', 'chip', 'snack', 'nut', 'almond', 'cookie', 'chocolate', 'salsa', 'olive',
+    'pickle', 'baking', 'yeast', 'cocoa', 'juice', 'soda', 'water', 'wine', 'beer', 'seasoning', 'quinoa', 'couscous']]
+];
+export function guessAisle(name) {
+  const n = ' ' + String(name || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ') + ' ';
+  for (const [phrase, aisle] of SPECIAL) if (n.includes(' ' + phrase)) return aisle;
+  for (const [aisle, words] of KEYWORDS) if (words.some(w => n.includes(' ' + w))) return aisle;
+  return 'other';
+}
+
+// "2 milk", "3x eggs", "eggs x3" -> quantity; "2 lb carrots" keeps the unit as part of the name
+const UNIT = /^(lbs?|kg|g|oz|ml|l|dozen|pk|pack|packs|bag|bags|can|cans|bottle|bottles|box|boxes|jar|jars|loaf|loaves)\b/i;
+export function parseGrocery(line) {
+  let s = String(line || '').replace(/\s+/g, ' ').trim(), qty = 1, m;
+  if ((m = s.match(/^(\d{1,3})\s*[x\u00d7]?\s+(.+)$/i)) && !UNIT.test(m[2])) { qty = +m[1]; s = m[2]; }
+  else if ((m = s.match(/^(.+?)\s*[x\u00d7]\s*(\d{1,3})$/i))) { s = m[1]; qty = +m[2]; }
+  s = s.trim(); if (!s) return null;
+  return { name: s.charAt(0).toUpperCase() + s.slice(1), qty: Math.max(1, Math.min(99, qty)) };
+}
+// Pasted lists and comma-separated typing both work
+export function parseGroceryList(text) {
+  return parseLines(text).flatMap(l => l.split(',')).map(parseGrocery).filter(Boolean);
+}
+// Same item typed two ways ("Apple" / "apples") should match
+export function groceryKey(name) {
+  let k = String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+  if (k.length > 3) {
+    if (k.endsWith('ies')) k = k.slice(0, -3) + 'y';
+    else if (k.endsWith('oes')) k = k.slice(0, -2);
+    else if (k.endsWith('s') && !k.endsWith('ss')) k = k.slice(0, -1);
+  }
+  return k;
+}
