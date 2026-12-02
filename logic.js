@@ -95,3 +95,12 @@ export function parseLines(text) {
     .filter(Boolean)
     .slice(0, 60);
 }
+
+// ── One-off admin tasks ──────────────────────────────────────────────────────
+// Done once, never repeat. State: done | overdue | due | upcoming | nodate
+export function todoStatus(todo, T) {
+  if (todo.done) return { state: 'done', delta: null };
+  if (!todo.due) return { state: 'nodate', delta: null };
+  const delta = diffDays(T, todo.due);
+  return { state: delta < 0 ? 'overdue' : delta === 0 ? 'due' : 'upcoming', delta };
+}

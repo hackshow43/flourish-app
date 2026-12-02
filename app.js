@@ -10,7 +10,7 @@ import {
 import { firebaseConfig } from './firebase-config.js';
 import {
   todayStr, addDays, diffDays, parseD, mondayOf, statusOf, cadenceLabel, roomOwner, assigneeOf,
-  streakFor, weekCount, eventItems, countdown, parseLines
+  streakFor, weekCount, eventItems, countdown, parseLines, todoStatus
 } from './logic.js';
 
 // ── Firebase ─────────────────────────────────────────────────────────────────
@@ -25,7 +25,7 @@ try {
 
 // ── State ────────────────────────────────────────────────────────────────────
 const S = {
-  user: null, homeId: null, home: null, tasks: [], events: [], history: [],
+  user: null, homeId: null, home: null, tasks: [], events: [], todos: [], history: [],
   view: 'today', roomId: null, eventId: null,
   mineOnly: localStorage.getItem('fl_mine') === '1',
   unsubs: [], profileSynced: false
@@ -91,7 +91,8 @@ function render() {
   $('#mineBtn').setAttribute('aria-pressed', String(S.mineOnly));
   $('#meBtn').innerHTML = avatar(me());
 
-  $('#view').innerHTML = S.view === 'rooms' ? renderRooms() : S.view === 'events' ? renderEvents() : renderToday();
+  $('#view').innerHTML = S.view === 'rooms' ? renderRooms() : S.view === 'events' ? renderEvents()
+    : S.view === 'admin' ? renderAdmin() : renderToday();
 
   if (keep) {
     const el = document.getElementById(keep.id);
@@ -177,6 +178,13 @@ function renderToday() {
   const sec = (title, list) => list.length
     ? `<section class="section"><div class="section-h"><h3>${title}</h3><small>${list.length}</small></div>${list.map(i => taskCard(i.t, { showRoom: true })).join('')}</section>` : '';
 
+  const adminDue = S.todos.filter(t => !t.done).map(t => ({ t, st: todoStatus(t, T) }))
+    .filter(i => ['overdue', 'due'].includes(i.st.state) || (i.st.state === 'upcoming' && i.st.delta <= 7))
+    .filter(i => !S.mineOnly || !i.t.assign || i.t.assign === 'any' || i.t.assign === uid)
+    .sort((a, b) => a.t.due.localeCompare(b.t.due));
+  const adminBlock = adminDue.length ? `<section class="section"><div class="section-h"><h3>Admin</h3>
+    <button class="btn sm ghost" data-act="tab" data-v="admin">All admin</button></div>${adminDue.map(i => todoRow(i.t)).join('')}</section>` : '';
+
   return `<div class="hero">
       <div class="hero-greet">${greet}${first ? `, ${esc(first)}` : ''}</div>
       <div class="hero-day">${now.toLocaleDateString(undefined, { weekday: 'long' })}</div>
@@ -187,7 +195,7 @@ function renderToday() {
     </div>
     ${invite}${evBlock}
     ${!S.tasks.length ? '<div class="empty"><b>No tasks yet</b>Open Rooms to add your first one.</div>' : ''}
-    ${sec('Overdue', overdue)}${sec('Due today', due)}${sec('Done today', done)}${sec('This week', soon)}`;
+    ${sec('Overdue', overdue)}${sec('Due today', due)}${sec('Done today', done)}${sec('This week', soon)}${adminBlock}`;
 }
 
 function renderRooms() {
@@ -220,6 +228,42 @@ function renderRoom(r) {
       ${list.length ? list.map(i => taskCard(i.t, { dim: S.mineOnly })).join('') : '<div class="empty"><b>No tasks here</b>Add the first one below.</div>'}
       <button class="btn block" data-act="addTask" style="margin-top:6px">+ Add a task</button>
     </section>`;
+}
+
+function todoRow(td, opts = {}) {
+  const T = todayStr(), st = todoStatus(td, T), uid = me();
+  const any = !td.assign || td.assign === 'any', mine = td.assign === uid;
+  const cls = ['task', mine ? 'mine' : any ? 'shared' : 'theirs'];
+  if (st.state === 'done') cls.push('done');
+  if (opts.dim && !mine && !any) cls.push('dim');
+  let due = '';
+  if (st.state === 'overdue') due = `<span class="pill over">${-st.delta}d overdue</span>`;
+  else if (st.state === 'due') due = '<span class="pill brass">Due today</span>';
+  else if (st.state === 'upcoming') due = `<span class="pill quiet">${st.delta === 1 ? 'Tomorrow' : esc(fmtShort(td.due))}</span>`;
+  else if (st.state === 'done' && td.doneBy) due = `<span class="pill quiet">done by ${esc(nameOf(td.doneBy))}</span>`;
+  const isDone = st.state === 'done';
+  return `<div class="${cls.join(' ')}">
+    <button class="check" data-act="toggleTodo" data-id="${td.id}" aria-label="${isDone ? 'Undo' : 'Mark done'}: ${esc(td.text)}">${isDone ? '✓' : ''}</button>
+    <div class="t-main" data-act="editTodo" data-id="${td.id}">
+      <div class="t-name">${esc(td.text)}</div>
+      <div class="t-meta"><span class="pill">${any ? 'Anyone' : esc(nameOf(td.assign))}</span>${due}</div>
+      ${td.note ? `<div class="ev-sub" style="margin-top:4px">${esc(td.note)}</div>` : ''}
+    </div></div>`;
+}
+
+function renderAdmin() {
+  const T = todayStr();
+  const open = S.todos.filter(t => !t.done).map(t => ({ t, st: todoStatus(t, T) }));
+  const by = s => open.filter(i => i.st.state === s).sort((a, b) => (a.t.due || '').localeCompare(b.t.due || '') || a.t.text.localeCompare(b.t.text));
+  const overdue = by('overdue'), dated = [...by('due'), ...by('upcoming')], undated = by('nodate');
+  const done = S.todos.filter(t => t.done && t.doneOn && diffDays(t.doneOn, T) <= 30)
+    .sort((a, b) => b.doneOn.localeCompare(a.doneOn)).slice(0, 10);
+  const sec = (title, list, extra = '') => list.length
+    ? `<section class="section"><div class="section-h"><h3>${title}</h3>${extra || `<small>${list.length}</small>`}</div>${list.map(i => todoRow(i.t || i, { dim: S.mineOnly })).join('')}</section>` : '';
+  return `<div class="page-h"><h2>Admin</h2><button class="btn primary" data-act="addTodo">+ New task</button></div>
+    ${!S.todos.some(t => !t.done) ? '<div class="empty"><b>Nothing to sort out</b>Add one-off jobs like renewing insurance or booking the plumber. Each is done once and then gone.</div>' : ''}
+    ${sec('Overdue', overdue)}${sec('Coming up', dated)}${sec('Whenever', undated)}
+    ${done.length ? `<section class="section"><div class="section-h"><h3>Done</h3><button class="btn sm ghost" data-act="clearDone">Clear done</button></div>${done.map(t => todoRow(t, { dim: false })).join('')}</section>` : ''}`;
 }
 
 function renderEvents() {
@@ -338,6 +382,20 @@ function openItemModal(evId, itemId) {
       <label>Who does it<select name="assign">${assignOptions(it.assign || 'any', { any: true })}</select></label>
       <div class="actions">
         <button type="button" class="btn danger" data-act="deleteItem" data-ev="${evId}" data-id="${itemId}">Delete</button>
+        <button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn primary">Save task</button>
+      </div></form>`);
+}
+
+function openTodoModal(id) {
+  const td = id ? S.todos.find(x => x.id === id) : null;
+  openModal(`<h3>${td ? 'Edit admin task' : 'New admin task'}</h3>
+    <form data-form="todo" data-id="${td?.id || ''}">
+      <label>Task<input name="text" required maxlength="100" value="${esc(td?.text || '')}" placeholder="Renew car insurance" autocomplete="off"></label>
+      <label>Who does it<select name="assign">${assignOptions(td?.assign || 'any', { any: true })}</select></label>
+      <label>Due date (optional)<input type="date" name="due" value="${esc(td?.due || '')}"></label>
+      <label>Note (optional)<input name="note" maxlength="140" value="${esc(td?.note || '')}" autocomplete="off"></label>
+      <div class="actions">
+        ${td ? `<button type="button" class="btn danger" data-act="deleteTodo" data-id="${td.id}">Delete</button>` : ''}
         <button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn primary">Save task</button>
       </div></form>`);
 }
@@ -502,6 +560,13 @@ const FORMS = {
     form.reset();
     await updateDoc(doc(col('events'), form.dataset.id), upd);
   },
+  async todo(fd, form) {
+    const id = form.dataset.id, text = String(fd.get('text')).trim(); if (!text) return;
+    const data = { text, assign: fd.get('assign') || 'any', due: fd.get('due') || null, note: String(fd.get('note') || '').trim() };
+    if (id) await updateDoc(doc(col('todos'), id), data);
+    else await setDoc(doc(col('todos'), rid()), { ...data, done: false, createdAt: serverTimestamp() });
+    closeModal(); toast('Task saved.');
+  },
   async snooze(fd, form) { await snoozeTo(form.dataset.id, diffDays(todayStr(), fd.get('date'))); }
 };
 
@@ -549,6 +614,23 @@ const ACT = {
   editItem: d => openItemModal(d.ev, d.id),
   deleteItem: async d => {
     await updateDoc(doc(col('events'), d.ev), { [`items.${d.id}`]: deleteField() }); closeModal();
+  },
+  addTodo: () => openTodoModal(),
+  editTodo: d => openTodoModal(d.id),
+  toggleTodo: d => {
+    const td = S.todos.find(x => x.id === d.id); if (!td) return;
+    return updateDoc(doc(col('todos'), d.id), td.done
+      ? { done: false, doneBy: deleteField(), doneOn: deleteField() }
+      : { done: true, doneBy: me(), doneOn: todayStr() });
+  },
+  deleteTodo: async d => {
+    if (!confirm('Delete this task?')) return;
+    await deleteDoc(doc(col('todos'), d.id)); closeModal(); toast('Task deleted.');
+  },
+  clearDone: async () => {
+    const done = S.todos.filter(t => t.done); if (!done.length) return;
+    if (!confirm('Remove all completed admin tasks?')) return;
+    const b = writeBatch(db); done.forEach(t => b.delete(doc(col('todos'), t.id))); await b.commit();
   },
   settings: () => openSettings(),
   copyCode: async () => {
@@ -599,6 +681,9 @@ async function maybeNotify(force = false) {
   const mine = S.tasks.filter(t => {
     const s = statusOf(t, T).state, w = whoOf(t);
     return (s === 'overdue' || s === 'due') && (w === uid || w === 'shared');
+  }).length + S.todos.filter(t => {
+    const s = todoStatus(t, T).state;
+    return (s === 'overdue' || s === 'due') && (!t.assign || t.assign === 'any' || t.assign === uid);
   }).length;
   try { if (navigator.setAppBadge) { mine ? await navigator.setAppBadge(mine) : await navigator.clearAppBadge(); } } catch (e) { /* unsupported */ }
   if (!notifOn() || !mine) return;
@@ -611,7 +696,7 @@ async function maybeNotify(force = false) {
 // ── Household lifecycle ──────────────────────────────────────────────────────
 function stopHome() {
   S.unsubs.forEach(u => u()); S.unsubs = [];
-  Object.assign(S, { homeId: null, home: null, tasks: [], events: [], history: [], roomId: null, eventId: null, view: 'today', profileSynced: false });
+  Object.assign(S, { homeId: null, home: null, tasks: [], events: [], todos: [], history: [], roomId: null, eventId: null, view: 'today', profileSynced: false });
 }
 function startHome(homeId) {
   stopHome(); S.homeId = homeId;
@@ -632,6 +717,7 @@ function startHome(homeId) {
       show('app'); render();
     }, err),
     onSnapshot(collection(base, 'tasks'), s => { S.tasks = s.docs.map(d => ({ id: d.id, ...d.data() })); render(); maybeNotify(); }, err),
+    onSnapshot(collection(base, 'todos'), s => { S.todos = s.docs.map(d => ({ id: d.id, ...d.data() })); render(); maybeNotify(); }, err),
     onSnapshot(collection(base, 'events'), s => { S.events = s.docs.map(d => ({ id: d.id, ...d.data() })); render(); }, err),
     onSnapshot(query(collection(base, 'history'), where('date', '>=', since)), s => { S.history = s.docs.map(d => d.data()); render(); }, err)
   ];
